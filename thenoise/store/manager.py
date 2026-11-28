@@ -176,7 +176,11 @@ class Store:
                 raise ValueError(missing_text(recipe, wanted, self.root))
             files = {**result.files, **files}
 
-        return model_paths(files), recipe
+        paths = model_paths(files)
+        # The remote worker is not a role's file but a stand-in for one — the text
+        # encoder's — so it rides along beside whatever the command named.
+        paths.text_encoder_url = getattr(args, "text_encoder_url", "")
+        return paths, recipe
 
 
 def clock(progress: Progress, total: int) -> Callable[[int, int, Component], None]:

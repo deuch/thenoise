@@ -36,11 +36,12 @@ def _serve(args) -> None:
         raise SystemExit(f"serve: {problem}") from None
 
     # A DiT identifies a model, named by a path or reached through a recipe; auxiliary
-    # checkpoints need one of the two behind them.
+    # checkpoints need one of the two behind them. The text encoder may come from a
+    # remote worker instead of a checkpoint.
     if paths.dit_path:
         runtime.load(paths, recipe)
-    elif (paths.vae_path or paths.text_encoder_path or paths.dit_low_path
-          or paths.extra_paths):
+    elif (paths.vae_path or paths.text_encoder_path or paths.text_encoder_url
+          or paths.dit_low_path or paths.extra_paths):
         raise SystemExit("serve: auxiliary model checkpoints require --dit or --recipe")
 
     # The queue exists whether or not there is a model to serve: a submit that finds
@@ -83,6 +84,9 @@ def main(argv=None) -> None:
         _eager_without_triton(args.device or "cuda")
     if args.command == "serve":
         _serve(args)
+    elif args.command == "text-encoder-serve":
+        from .remote_encoder import run_encoder_server
+        run_encoder_server(args)
     elif args.command == "generate":
         from .generate import run_generate
         run_generate(args)
@@ -106,8 +110,8 @@ def main(argv=None) -> None:
         run_controlmap(args)
     else:  # pragma: no cover - argparse requires a subcommand
         raise SystemExit(
-            "choose a subcommand: serve | generate | edit | video | mesh | models"
-            " | upscale | controlmap"
+            "choose a subcommand: serve | text-encoder-serve | generate | edit | "
+            "video | mesh | models | upscale | controlmap"
         )
 
 
