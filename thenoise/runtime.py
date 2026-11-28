@@ -57,6 +57,7 @@ class ModelPaths:
     vae_path: str = ""
     text_encoder_path: str = ""
     dit_low_path: str = ""
+    text_encoder_url: str = ""   # remote worker, instead of text_encoder_path
     #: Component checkpoints by role: ``"audio_vae"``, ``"upscaler"``,
     #: ``"text_projection"``. Which roles a model reads is the adapter's; a role left
     #: out is looked for in the files that were given.
@@ -131,9 +132,15 @@ class Runtime:
         header = resolve(paths.dit_path)
         cls = header.model_cls
         name = cls.name
+        # A remote worker stands in for the text encoder's checkpoint, on a model that
+        # accepts it; the checkpoint itself is not needed then.
+        remote_text_encoder = bool(paths.text_encoder_url)
+        if remote_text_encoder and not cls.REMOTE_TEXT_ENCODER:
+            raise ValueError(f"model '{name}' cannot use a remote text encoder")
         # Model declares its components.
         missing = [component.replace("_", "-") for component in cls.REQUIRED_COMPONENTS
-                   if not paths.path_of(component)]
+                   if not paths.path_of(component)
+                   and not (component == "text_encoder" and remote_text_encoder)]
         if missing:
             raise ValueError(f"{name} needs --{' and --'.join(missing)}")
 
@@ -145,6 +152,7 @@ class Runtime:
             device=self._device,
             offload_device=self._settings.offload_device,
             lora_dir=self._settings.lora_dir or None,
+            text_encoder_url=paths.text_encoder_url or None,
             extra_paths=paths.extra_paths,
         )
         # A component file the adapter has no role for is refused, not left out quietly.
