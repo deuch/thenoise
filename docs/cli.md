@@ -14,6 +14,7 @@ DiT checkpoint.
 | `edit` | Edit an image from an instruction (image + prompt → edited image) | model that takes a reference |
 | `video` | Generate one clip (text, or an image to start from) | video model |
 | `mesh` | Reconstruct the shape in a picture (`.glb` / `.obj` / `.stl`) | mesh model |
+| `text-encoder-serve` | Serve the Qwen-Image 2.1 text encoder to other thenoise processes | encoder only |
 | `upscale` | Pixel-upscale an existing image | no (upscaler only) |
 | `controlmap` | Extract a control map (canny / depth / pose) from an image | no |
 | `serve` | Serve a model over HTTP: JSON API + web UI at <http://localhost:8000/> | yes (lazily) |
@@ -24,13 +25,46 @@ DiT checkpoint.
 |------|----------|---------|-------------|
 | `--dit` | `generate` / `edit` / `video` | — | Path to the DiT checkpoint (`.safetensors`) |
 | `--vae` | `generate` / `edit` / `video` | — | Path to the VAE checkpoint (`.safetensors`) |
-| `--text-encoder` | `generate` / `edit` / `video` | — | Path to the text encoder checkpoint (`.safetensors`) |
+| `--text-encoder` | `generate` / `edit` / `video` ¹ | — | Path to the text encoder checkpoint (`.safetensors`) |
+| `--text-encoder-url` | no | — | Base URL of a `text-encoder-serve` worker, used instead of `--text-encoder` (Qwen-Image 2.1 only) |
 | `--lora-dir` | no | — | Directory containing LoRA `.safetensors` files |
 | `--device` | no | `cuda` | Inference device (ROCm aliases `cuda` → `hip`) |
 | `--attention` | `generate` / `edit` / `video` / `mesh` | `auto` | How attention is computed: `auto` picks block-sparse or exact at every step, `full` is always exact, `optimized` is block-sparse even where it does not pay off yet. Only a model with block-sparse attention takes `optimized` — `/health` lists what the loaded model answers |
 
 `serve` requires only `--dit`. Any further checkpoint is determined by the loaded
 model, and named by flag if it is missing.
+
+¹ Or `--text-encoder-url`.
+
+## Text encoder on a different GPU (Qwen-Image 2.1)
+
+A torch build drives one GPU vendor (ROCm *or* CUDA), so an AMD and an NVIDIA GPU
+cannot be used from one process. Instead, run the text encoder as a separate worker in a
+venv with the torch build for its GPU, and point the main process at it. Example: encoder
+on a Radeon (ROCm), DiT + VAE on an NVIDIA card (CUDA).
+
+```bash
+# 1. ROCm venv (default .venv): the encoder worker, resident on the Radeon 8060S
+./thenoise.sh text-encoder-serve \
+  --text-encoder ./models/qwen_image21/text_encoders/qwen3_vl_8b.safetensors \
+  --device cuda --port 8100
+
+# 2. CUDA venv (separate, via THENOISE_VENV): DiT + VAE on the NVIDIA card
+#    (idle weights wait in --offload-device)
+THENOISE_VENV=.venv-cuda ./thenoise_cuda.sh serve \
+  --dit ./models/qwen_image21/diffusion_models/qwen_image_21.safetensors \
+  --vae ./models/qwen_image21/vae/wan22_vae.safetensors \
+  --text-encoder-url http://127.0.0.1:8100 \
+  --device cuda --offload-device cpu
+```
+
+`thenoise.sh` defaults to `.venv` and installs torch only if it is missing, so a second
+backend needs its own venv: set `THENOISE_VENV` (the checkout is shared, the venvs are
+not) and each installs its own torch build on first run.
+
+Only prompt embeddings (a few MB) and, for edits, the reference images cross the
+connection. The worker's endpoint is unauthenticated: keep it on `127.0.0.1` or a
+trusted network. Pick a specific card in a multi-GPU box with `--device cuda:1`.
 
 ## Serve a model over HTTP
 

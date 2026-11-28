@@ -99,6 +99,15 @@ class DiffusionModel(LoRASupport, ABC):
     #: Which end of the sequence the KV cache freezes: ``"suffix"`` or ``"prefix"``.
     KV_CACHED_SLICE: ClassVar[str] = "suffix"
 
+    #: True when the adapter can take its prompt embeddings from a remote worker
+    #: (``ModelConfig.text_encoder_url``) instead of loading the encoder itself.
+    REMOTE_TEXT_ENCODER: ClassVar[bool] = False
+
+    @property
+    def remote_text_encoder(self) -> bool:
+        """True when prompt encoding happens in another process, so it needs no room here."""
+        return False
+
     #: The tensor names that make a checkpoint this adapter's DiT. The same declaration
     #: answers the catalog's ``detect`` and the loader's geometry read, so a file cannot
     #: be claimed by a loader that would then fail to build it. An adapter whose claim

@@ -22,19 +22,22 @@ def _serve(args) -> None:
 
     runtime = Runtime(settings)
 
-    # --dit alone identifies a model. Auxiliary checkpoints require --dit.
+    # --dit alone identifies a model. Auxiliary checkpoints require --dit; the text
+    # encoder may come from a remote worker instead of a checkpoint.
     if args.dit:
         runtime.load(
             ModelPaths(
                 dit_path=args.dit,
                 vae_path=args.vae,
-                text_encoder_path=args.text_encoder,
+                text_encoder_path=args.text_encoder or "",
+                text_encoder_url=args.text_encoder_url,
                 lora_dir=args.lora_dir,
                 dit_low_path=args.dit_low,
                 extra_paths=component_paths(args),
             ),
         )
-    elif args.vae or args.text_encoder or args.dit_low or component_paths(args):
+    elif (args.vae or args.text_encoder or args.text_encoder_url
+          or args.dit_low or component_paths(args)):
         raise SystemExit("serve: auxiliary model checkpoints require --dit")
 
     # The queue exists whether or not there is a model to serve: a submit that finds
@@ -63,6 +66,9 @@ def main(argv=None) -> None:
     args = build_parser().parse_args(argv)
     if args.command == "serve":
         _serve(args)
+    elif args.command == "text-encoder-serve":
+        from .remote_encoder import run_encoder_server
+        run_encoder_server(args)
     elif args.command == "generate":
         from .generate import run_generate
         run_generate(args)
@@ -83,8 +89,8 @@ def main(argv=None) -> None:
         run_controlmap(args)
     else:  # pragma: no cover - argparse requires a subcommand
         raise SystemExit(
-            "choose a subcommand: serve | generate | edit | video | mesh | upscale"
-            " | controlmap"
+            "choose a subcommand: serve | text-encoder-serve | generate | edit | "
+            "video | mesh | upscale | controlmap"
         )
 
 

@@ -423,14 +423,19 @@ class PipelineController:
                 cond = self._cache.get("prompt")
             else:
                 seen = self._edit_images(request)
-                cond_raw = stages.run(
-                    model.encode_prompt,
-                    EncodePromptArgs(prompt=request.prompt,
-                                     negative_prompt=request.negative_prompt,
-                                     guidance_scale=r.guidance_scale,
-                                     image=request.image if is_edit else None),
-                    resident=("text_encoder",),
-                    pixels=sum(image.width * image.height for image in seen))
+                encode_args = EncodePromptArgs(prompt=request.prompt,
+                                               negative_prompt=request.negative_prompt,
+                                               guidance_scale=r.guidance_scale,
+                                               image=request.image if is_edit else None)
+                if model.remote_text_encoder:
+                    # Encoded in another process: no weights or room to stage here.
+                    cond_raw = model.encode_prompt(encode_args)
+                else:
+                    cond_raw = stages.run(
+                        model.encode_prompt,
+                        encode_args,
+                        resident=("text_encoder",),
+                        pixels=sum(image.width * image.height for image in seen))
 
             params = SamplingParams(
                 height=r.height, width=r.width, steps=r.steps, seed=r.seed,
