@@ -50,6 +50,8 @@ class ModelConfig:
     device: str = "cuda"
     dtype: torch.dtype = torch.bfloat16
     lora_dir: Optional[str] = None
+    #: Base URL of a ``text-encoder-serve`` worker; replaces ``text_encoder_path``.
+    text_encoder_url: Optional[str] = None
     #: Component checkpoints by role, beside the transformer, VAE and text encoder.
     extra_paths: dict[str, str] = field(default_factory=dict)
     #: Headers handed in already parsed, by role. The runtime passes the one it read to

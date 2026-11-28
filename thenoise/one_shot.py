@@ -31,15 +31,20 @@ def container_of(name: str, requested: str | None, formats: Sequence[str]) -> st
 
 def load(args, medium: str, command: str):
     """The runtime for a one-shot command's model paths, refusing another medium's."""
-    from .cli import component_paths
+    from .cli import component_paths, require_text_encoder
     from .runtime import ModelPaths, Runtime, Settings
 
+    # A medium that declares the text-encoder flags needs the encoder from somewhere:
+    # a checkpoint or a worker. Mesh declares no such flag and has no text encoder.
+    if hasattr(args, "text_encoder_url"):
+        require_text_encoder(args)
     runtime = Runtime(Settings(device=args.device, devices=args.devices,
                                placement=args.place))
     # A command declares only the checkpoint flags its medium can read.
     runtime.load(ModelPaths(
         dit_path=args.dit, vae_path=getattr(args, "vae", ""),
         text_encoder_path=getattr(args, "text_encoder", ""),
+        text_encoder_url=getattr(args, "text_encoder_url", ""),
         lora_dir=args.lora_dir, dit_low_path=getattr(args, "dit_low", ""),
         extra_paths=component_paths(args),
     ))
