@@ -7,7 +7,7 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VENV_DIR="$PROJECT_DIR/.venv"
+VENV_DIR="${THENOISE_VENV:-$PROJECT_DIR/.venv}"  # override to keep ROCm and CUDA venvs apart
 
 # Never import packages from the caller's user site or PYTHONPATH. This also
 # applies to the final server process, not just the bootstrap probes.
