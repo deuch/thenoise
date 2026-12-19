@@ -27,7 +27,8 @@ def _add_model_paths(p: argparse.ArgumentParser, required: bool = True) -> None:
     p.add_argument("--text-encoder-url", default="", metavar="URL",
                    help="use a 'text-encoder-serve' worker (e.g. http://127.0.0.1:8100) "
                         "instead of loading the text encoder here; lets the encoder "
-                        "run on a GPU of another vendor (Qwen-Image 2.1 only)")
+                        "run on a GPU of another vendor (Qwen-Image 2.1 and "
+                        "Ideogram 4.6)")
     p.add_argument("--lora-dir", default="", metavar="PATH",
                    help="directory containing LoRA .safetensors files "
                         "(subdirectories allowed; default: thenoise/loras under "
@@ -352,10 +353,15 @@ def build_parser() -> argparse.ArgumentParser:
     # text-encoder-serve: the prompt encoder alone, for a GPU the diffusion process
     # cannot drive (e.g. ROCm encoder + CUDA diffusion)
     enc = sub.add_parser("text-encoder-serve",
-                         help="serve the Qwen-Image 2.1 text encoder to other thenoise "
+                         help="serve the Qwen3-VL-8B text encoder to other thenoise "
                               "processes (--text-encoder-url)")
     enc.add_argument("--text-encoder", required=True, metavar="PATH",
                      help="text encoder checkpoint (.safetensors)")
+    enc.add_argument("--readout", choices=("final", "taps"), default="final",
+                     help="which conditioning the worker serves: 'final' for "
+                          "Qwen-Image 2.1 (last hidden state, image slots), 'taps' for "
+                          "Ideogram 4.6 (thirteen-layer taps, prompt only) — the same "
+                          "checkpoint file serves either")
     enc.add_argument("--host", default="127.0.0.1",
                      help="bind host (default: 127.0.0.1); the endpoint is "
                           "unauthenticated, expose it only on a trusted network")

@@ -18,7 +18,11 @@ from typing import Optional, Sequence, Tuple
 
 import torch
 
-from thenoise.dit.ideogram46.encoder import load_ideogram46_text_encoder
+from thenoise.dit.ideogram46.encoder import (
+    CONTEXT_DIM,
+    Ideogram46TextEncoder,
+    load_ideogram46_text_encoder,
+)
 from thenoise.dit.ideogram46.latent import from_dit, to_dit
 from thenoise.dit.ideogram46.models import Ideogram46Sequence
 from thenoise.dit.ideogram46.sampling import MU, get_schedule
@@ -30,6 +34,7 @@ from thenoise.dit.ideogram46.utils import (
 from thenoise.models.base import Conditioning, Step
 from thenoise.models.config import EncodePromptArgs, ModelConfig, SamplingParams
 from thenoise.models.pixel_base import PixelModel, expect_latent_width
+from thenoise.remote_encoder import RemoteEncoderError, RemoteTextEncoder
 from thenoise.upscale import UpscalerSpec
 from thenoise.utils.image_tensor import ReferenceSizing
 from thenoise.utils.lora_names import QKV
@@ -82,6 +87,8 @@ class Ideogram46Model(PixelModel):
     #: The released exports fuse the attention projections, as diffusers' naming does not.
     lora_aliases = (QKV,)
 
+    REMOTE_TEXT_ENCODER = True
+
     #: The release ships the stock Flux.2 VAE, so the raw latent Sesqui reads is Flux.2's.
     LATENT_UPSCALE = UpscalerSpec("sesqui:ideogram46")
 
@@ -95,26 +102,42 @@ class Ideogram46Model(PixelModel):
             device=self._load_target(self.dit_path), dtype=config.dtype,
         )
 
-        logger.info(
-            "Loading Ideogram 4.6 text encoder (Qwen3-VL-8B) from %s",
-            config.text_encoder_path,
-        )
-        self.text_encoder = load_ideogram46_text_encoder(
-            config.text_encoder_path,
-            dtype=config.dtype,
-            device=self._load_target(config.text_encoder_path),
-        )
+        self.text_encoder: Ideogram46TextEncoder | RemoteTextEncoder
+        if config.text_encoder_url:
+            logger.info("Using the remote Ideogram 4.6 text encoder at %s",
+                        config.text_encoder_url)
+            self.text_encoder = RemoteTextEncoder(
+                config.text_encoder_url, device=self.device, dtype=config.dtype
+            )
+            self.text_encoder.check()
+        else:
+            logger.info(
+                "Loading Ideogram 4.6 text encoder (Qwen3-VL-8B) from %s",
+                config.text_encoder_path,
+            )
+            self.text_encoder = load_ideogram46_text_encoder(
+                config.text_encoder_path,
+                dtype=config.dtype,
+                device=self._load_target(config.text_encoder_path),
+            )
 
         self.vae = load_flux2_vae(self.vae_path, device=self._load_target(self.vae_path))
         expect_latent_width(self.params.in_channels, self.vae.z_dim)
 
         self.memory.register("dit", self.dit)
-        self.memory.register("text_encoder", self.text_encoder)
+        # A remote encoder has no weights here: nothing to place or evict.
+        self.memory.register(
+            "text_encoder", None if config.text_encoder_url else self.text_encoder
+        )
         self.memory.register("vae", self.vae)
 
         logger.info(
             "Ideogram 4.6 model ready on %s (%s)", config.device, config.dtype
         )
+
+    @property
+    def remote_text_encoder(self) -> bool:
+        return isinstance(self.text_encoder, RemoteTextEncoder)
 
     # ------------------------------------------------------------ request
     def resolve_size(self, width: int, height: int) -> Tuple[int, int]:
@@ -140,20 +163,39 @@ class Ideogram46Model(PixelModel):
         return self.REFERENCE_SIZING.target_size(width, height)
 
     # ------------------------------------------------------------ kernels
+    def _encode(self, prompt: str) -> torch.Tensor:
+        """One prompt -> its conditioning tensor, from the local encoder or the worker.
+
+        The worker answers ``(embeddings, slots)``; the taps readout carries no slots.
+        """
+        if self.remote_text_encoder:
+            cond, _slots = self.text_encoder(prompt, None)
+            if cond.shape[-1] != CONTEXT_DIM:
+                # A worker on the other readout answers happily — 4096 is Qwen-Image
+                # 2.1's final state — and the DiT would only see it steps away.
+                raise RemoteEncoderError(
+                    f"the text encoder worker served a {cond.shape[-1]}-wide feature; "
+                    f"Ideogram 4.6 conditions on the {CONTEXT_DIM}-wide taps readout. "
+                    "Restart the worker with --readout taps (a stale worker from a "
+                    "Qwen-Image 2.1 run serves the final readout instead)."
+                )
+            return cond
+        return self.text_encoder(prompt)  # [1, L, 13 x 4096]
+
     def encode_prompt(self, args: EncodePromptArgs) -> Conditioning:
         """The prompt, and the negative only if guidance is asked for.
 
         Guidance is off by default rather than off by absence; with it on, the
         unconditional branch is a different prompt length and so its own sequence.
         """
-        cond = self.text_encoder(args.prompt)  # [1, L, 13 x 4096]
+        cond = self._encode(args.prompt)
         if cond.shape[1] > MAX_TEXT_TOKENS:
             logger.warning(
                 "the prompt conditions on %d tokens, past the %d Ideogram 4.6 was "
                 "trained with; nothing is cut, the run is just off distribution",
                 cond.shape[1], MAX_TEXT_TOKENS,
             )
-        null = self.text_encoder(args.negative_prompt) if args.guidance_scale > 1.0 else None
+        null = self._encode(args.negative_prompt) if args.guidance_scale > 1.0 else None
         return Conditioning(cond=cond, null=null)
 
     def init_latents(self, params: SamplingParams) -> torch.Tensor:
