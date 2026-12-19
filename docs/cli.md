@@ -14,7 +14,7 @@ DiT checkpoint.
 | `edit` | Edit an image from an instruction (image + prompt → edited image) | model that takes a reference |
 | `video` | Generate one clip (text, or an image to start from) | video model |
 | `mesh` | Reconstruct the shape in a picture (`.glb` / `.obj` / `.stl`) | mesh model |
-| `text-encoder-serve` | Serve the Qwen-Image 2.1 text encoder to other thenoise processes | encoder only |
+| `text-encoder-serve` | Serve the Qwen3-VL-8B text encoder (Qwen-Image 2.1, Ideogram 4.6) to other thenoise processes | encoder only |
 | `upscale` | Pixel-upscale an existing image | no (upscaler only) |
 | `controlmap` | Extract a control map (canny / depth / pose) from an image | no |
 | `serve` | Serve a model over HTTP: JSON API + web UI at <http://localhost:8000/> | yes (lazily) |
@@ -27,7 +27,7 @@ DiT checkpoint.
 | `--dit` | — | — | Path to the DiT checkpoint (`.safetensors`) |
 | `--vae` |— | — | Path to the VAE checkpoint (`.safetensors`) |
 | `--text-encoder` | — | — | Path to the text encoder checkpoint (`.safetensors`) ¹ |
-| `--text-encoder-url` | no | — | Base URL of a `text-encoder-serve` worker, used instead of `--text-encoder` (Qwen-Image 2.1 only) |
+| `--text-encoder-url` | no | — | Base URL of a `text-encoder-serve` worker, used instead of `--text-encoder` (Qwen-Image 2.1 and Ideogram 4.6) |
 | `--lora-dir` | no | `<store>/thenoise/loras` | Directory containing LoRA `.safetensors` files |
 | `--device` | no | `cuda` | Inference device (ROCm aliases `cuda` → `hip`) |
 | `--optimizations` | `generate` / `edit` / `video` / `mesh` | the model's defaults | Comma-separated list of the lossy accelerations this run permits; see [Optimizations](#optimizations) |
@@ -39,7 +39,7 @@ model, and named by flag if it is missing.
 
 ¹ Or `--text-encoder-url`.
 
-## Text encoder on a different GPU (Qwen-Image 2.1)
+## Text encoder on a different GPU (Qwen-Image 2.1, Ideogram 4.6)
 
 A torch build drives one GPU vendor (ROCm *or* CUDA), so an AMD and an NVIDIA GPU
 cannot be used from one process. Instead, run the text encoder as a separate worker in a
@@ -59,6 +59,17 @@ THENOISE_VENV=.venv-cuda ./thenoise_cuda.sh serve \
   --vae ./models/qwen_image21/vae/wan22_vae.safetensors \
   --text-encoder-url http://127.0.0.1:8100 \
   --device cuda --offload-device cpu
+```
+
+Ideogram 4.6 reads the *same* Qwen3-VL-8B checkpoint, at thirteen layers instead of the
+last hidden state, and its prompt conditioning takes no reference images (they reach the
+DiT as latents). Point the worker at that readout with `--readout taps`; the diffusion
+side is unchanged:
+
+```bash
+./thenoise.sh text-encoder-serve \
+  --text-encoder ./models/Qwen-Image-2.1/split_files/text_encoders/qwen3vl_8b_int8_convrot.safetensors \
+  --readout taps --device cuda --port 8100
 ```
 
 `thenoise.sh` defaults to `.venv` and installs torch only if it is missing, so a second

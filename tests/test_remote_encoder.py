@@ -4,8 +4,10 @@ No weights and no network: the client's ``urlopen`` is routed to the app in-proc
 """
 from __future__ import annotations
 
+import contextlib
 import io
 import urllib.error
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -14,7 +16,8 @@ from PIL import Image
 
 from thenoise import remote_encoder
 from thenoise.cli import build_parser, require_text_encoder
-from thenoise.models import QwenImage21Model
+from thenoise.dit.ideogram46.encoder import CONTEXT_DIM
+from thenoise.models import Ideogram46Model, QwenImage21Model
 from thenoise.models.base import DiffusionModel
 from thenoise.models.config import EncodePromptArgs
 from thenoise.remote_encoder import (
@@ -32,12 +35,14 @@ class FakeEncoder:
 
     def __init__(self):
         self.calls = []
+        self.width = 4  # the feature width; tests set CONTEXT_DIM to serve taps
 
     def __call__(self, prompt, images=None):
         images = list(images or [])
         self.calls.append((prompt, [img.size for img in images]))
         rows = len(prompt) + len(images)
-        hidden = torch.arange(rows * 4, dtype=torch.float32).reshape(1, rows, 4)
+        hidden = torch.arange(rows * self.width,
+                              dtype=torch.float32).reshape(1, rows, self.width)
         return hidden.to(torch.bfloat16), list(range(len(images)))
 
 
@@ -202,3 +207,91 @@ def test_a_model_without_any_encoder_source_is_refused():
 
     with pytest.raises(SystemExit, match="--text-encoder"):
         require_text_encoder(args)
+
+
+def test_the_readout_flag_defaults_to_final_and_takes_taps():
+    worker = build_parser().parse_args(["text-encoder-serve", "--text-encoder", "t.st"])
+    assert worker.readout == "final"
+    taps = build_parser().parse_args(
+        ["text-encoder-serve", "--text-encoder", "t.st", "--readout", "taps"])
+    assert taps.readout == "taps"
+
+
+# ------------------------------------------------------------ Ideogram 4.6 (taps)
+def test_the_taps_readout_wraps_a_prompt_only_encoder():
+    class Taps:
+        def __call__(self, prompt):
+            return torch.arange(len(prompt) * 4,
+                                dtype=torch.float32).reshape(1, len(prompt), 4)
+
+    http = TestClient(create_encoder_app(remote_encoder.taps_readout(Taps())))
+
+    resp = http.post("/encode", json={"prompt": "ab", "images": []})
+
+    assert resp.status_code == 200
+    hidden, slots = unpack_embeddings(resp.content,
+                                      resp.headers[remote_encoder.SLOTS_HEADER])
+    assert hidden.shape == (1, 2, 4) and slots == []
+
+
+def _serve_with(monkeypatch, readout):
+    """``run_encoder_server`` with the loaders, server and device calls all faked."""
+    loaded = []
+    monkeypatch.setattr(
+        "thenoise.dit.qwen_image21.encoder.load_qwen_image21_text_encoder",
+        lambda path, **kw: loaded.append("qwen21") or FakeEncoder())
+    monkeypatch.setattr(
+        "thenoise.dit.ideogram46.encoder.load_ideogram46_text_encoder",
+        lambda path, **kw: loaded.append("ideogram") or FakeEncoder())
+    monkeypatch.setattr("thenoise.inference.inference", lambda: contextlib.nullcontext())
+    monkeypatch.setattr("thenoise.utils.device.release_device_memory",
+                        lambda device: None)
+    monkeypatch.setattr("uvicorn.run", lambda app, **kw: None)
+    remote_encoder.run_encoder_server(SimpleNamespace(
+        text_encoder="t.st", device="cpu", host="h", port=1, readout=readout))
+    return loaded
+
+
+def test_the_readout_flag_picks_the_encoder(monkeypatch):
+    assert _serve_with(monkeypatch, "final") == ["qwen21"]
+    assert _serve_with(monkeypatch, "taps") == ["ideogram"]
+
+
+def test_the_ideogram_adapter_encodes_through_the_remote(worker):
+    worker.width = CONTEXT_DIM
+    model = object.__new__(Ideogram46Model)
+    model.device, model.dtype = "cpu", torch.float32
+    model.text_encoder = _client()
+
+    cond = model.encode_prompt(EncodePromptArgs(prompt="abcd", guidance_scale=1.0))
+
+    assert model.remote_text_encoder
+    assert cond.cond.shape == (1, 4, CONTEXT_DIM) and cond.null is None
+
+
+def test_ideogram_guidance_asks_the_worker_for_the_negative_too(worker):
+    worker.width = CONTEXT_DIM
+    model = object.__new__(Ideogram46Model)
+    model.device, model.dtype = "cpu", torch.float32
+    model.text_encoder = _client()
+
+    cond = model.encode_prompt(
+        EncodePromptArgs(prompt="ab", negative_prompt="xyz", guidance_scale=4.0))
+
+    assert [c[0] for c in worker.calls] == ["ab", "xyz"]
+    assert cond.null.shape == (1, 3, CONTEXT_DIM)
+
+
+def test_a_worker_on_the_wrong_readout_is_refused_early(worker):
+    # Width 4 is Qwen-Image 2.1's final readout; Ideogram 4.6 must refuse it at the
+    # seam, not steps later inside the DiT.
+    model = object.__new__(Ideogram46Model)
+    model.device, model.dtype = "cpu", torch.float32
+    model.text_encoder = _client()
+
+    with pytest.raises(RemoteEncoderError, match="--readout taps"):
+        model.encode_prompt(EncodePromptArgs(prompt="ab", guidance_scale=1.0))
+
+
+def test_ideogram46_declares_support_for_a_remote_encoder():
+    assert Ideogram46Model.REMOTE_TEXT_ENCODER is True
