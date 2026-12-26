@@ -35,6 +35,7 @@ from thenoise.dit.qwen_image21.utils import (
     detect_params,
     load_qwen_image21_dit,
 )
+from thenoise.memory import reserve_bytes
 from thenoise.models.base import (
     LATENT_REF_METHODS,
     VISION_REF_METHOD,
@@ -201,11 +202,42 @@ class QwenImage21Model(PixelModel):
         self.on_c2s_grid(tuple(int(s) for s in x.shape[-2:]), x)
 
         # References only: a text-only prefix saves less than the per-block K/V copies cost.
-        self.start_kv_caches(
-            cacheable=bool(refs) and self._seqs["cond"].prefix is not None,
-            has_uncond=params.guidance_scale > 1.0 and "uncond" in self._seqs,
-        )
+        has_uncond = params.guidance_scale > 1.0 and "uncond" in self._seqs
+        cacheable = bool(refs) and self._seqs["cond"].prefix is not None
+        if cacheable:
+            cacheable = self._kv_cache_fits(params, has_uncond=has_uncond)
+        self.start_kv_caches(cacheable=cacheable, has_uncond=has_uncond)
         return x
+
+    def _kv_cache_fits(self, params: SamplingParams, *, has_uncond: bool) -> bool:
+        """Whether this run's K/V buffers fit beside the DiT, given the room it has.
+
+        The cache is sized to the *whole* sequence — reference and target tokens
+        alike — in every block, so an edit's footprint grows with the square of the
+        side: at 1536x1536 it is ~9 GiB on top of the ~7 GiB of int8 weights, which
+        a 16 GB card does not have. The cache is exact here (the prefix is
+        step-invariant by construction), so declining it changes no output — every
+        step just recomputes the prefix instead of reading it back. ``None`` headroom
+        (a load device with no CUDA figure to read) takes the cache as before.
+        """
+        free = self.memory.free_bytes()
+        if free is None:
+            return True
+        dit = self.dit
+        tokens = self._seqs["cond"].prefix_len + self._seqs["cond"].target_len
+        itemsize = torch.finfo(self.dtype).bits // 8
+        estimate = ((2 if has_uncond else 1) * 2 * dit.params.num_layers
+                    * dit.num_heads * tokens * dit.head_dim * itemsize)
+        room = free - reserve_bytes(params.height * params.width)
+        if estimate <= room:
+            return True
+        logger.warning(
+            "kv_cache declined for this run: its buffers would hold ~%.1f GiB "
+            "(%d tokens x %d blocks) with ~%.1f GiB free beside the DiT; every step "
+            "recomputes the prefix instead (same output, more compute)",
+            estimate / (1 << 30), tokens, dit.params.num_layers, room / (1 << 30),
+        )
+        return False
 
     def schedule(self, params: SamplingParams) -> list[Step]:
         # One token per latent cell, so the shift's token count is the 16x grid.

@@ -143,3 +143,53 @@ def test_a_run_with_references_creates_kv_caches():
         ref=[torch.zeros(1, 4, 2, 2)],
     )
     assert model.kv_cache("cond") is not None
+
+
+def _sized_dit(free_gib):
+    """A DiT stub whose sequence is edit-sized: ~18.7k tokens over 32 blocks."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        params=SimpleNamespace(num_layers=32),
+        num_heads=32, head_dim=128,
+        build_sequence=lambda *_args, **_kwargs: SimpleNamespace(
+            prefix=torch.ones(1, 2, 4), prefix_len=9400, target_len=9300,
+        ),
+    )
+
+
+def _edit_run(monkeypatch, free_gib):
+    from thenoise.models.base import Conditioning
+    from thenoise.models.config import SamplingParams
+    from thenoise.utils.optimizations import KVCACHE, set_run
+
+    model = _bare(dit=_sized_dit(free_gib))
+    model.pack_reference_latent = lambda r, method, ref_index: (torch.zeros(1, 1, 4),)
+    monkeypatch.setattr(model.memory, "free_bytes", lambda: free_gib << 30)
+    set_run((KVCACHE,))
+    params = SamplingParams(
+        height=32, width=32, steps=2, seed=1,
+        guidance_scale=1.0, sampler="euler",
+    )
+    model.prepare_latent(
+        torch.zeros(1, 4, 2, 2), Conditioning(cond=torch.zeros(1, 2, 4)), params,
+        ref=[torch.zeros(1, 4, 2, 2)],
+    )
+    return model
+
+
+def test_the_kv_cache_is_taken_when_it_fits(monkeypatch):
+    """Ample headroom: the edit run caches its prefix as usual."""
+    model = _edit_run(monkeypatch, free_gib=64)
+
+    assert model.kv_cache("cond") is not None
+
+
+def test_the_kv_cache_is_declined_when_it_will_not_fit(monkeypatch, caplog):
+    """A 16 GB card beside a ~7 GiB int8 DiT: ~19 GiB of fp32 test-dtype buffers
+    do not fit, so the run declines the cache instead of OOMing on the fill step.
+    The cache is exact here, so declining it only re-computes the prefix."""
+    model = _edit_run(monkeypatch, free_gib=16)
+
+    assert model.kv_cache("cond") is None
+    assert "kv_cache declined" in caplog.text

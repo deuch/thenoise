@@ -10,7 +10,9 @@ The reference-latent KV cache is architectural here, so it is exact and on by
 default.
 
 - Text-to-image **and editing** (one DiT, both jobs)
-- Reference-latent **KV cache** — exact, enabled by default
+- Reference-latent **KV cache** — exact, enabled by default (declined with a log
+  line when its buffers would not fit beside the DiT — a 1536x1536 edit's cache
+  is ~9 GiB — in which case every step recomputes the prefix: same output, more compute)
 - int8-convrot variant available (~16 GB instead of ~23 GB)
 - Built-in defaults: the **Turbo sigma grid** (8 steps), guidance 1.0, euler
 
